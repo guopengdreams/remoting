@@ -20,13 +20,25 @@ public class AbortPolicyWithReport extends ThreadPoolExecutor.AbortPolicy {
 
   private final URL url;
 
+  /**
+   * Associates rejection diagnostics with the executor name and endpoint.
+   * @param threadName configured name prefix shared by the executor's workers
+   * @param url endpoint whose dispatch pool uses this policy
+   */
   public AbortPolicyWithReport(String threadName, URL url) {
     this.threadName = threadName;
     this.url = url;
   }
 
+  /**
+   * Logs the pool snapshot and rejects the task using the same diagnostic text.
+   * @param r task the executor could not accept
+   * @param e executor reporting saturation or shutdown
+   */
   @Override
   public void rejectedExecution(Runnable r, ThreadPoolExecutor e) {
+    // Include both load and lifecycle counters so a caller can distinguish overload from
+    // rejection during shutdown.
     String msg =
         String
             .format(

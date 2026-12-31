@@ -75,6 +75,11 @@ public final class StringUtils {
     return INT_PATTERN.matcher(str).matches();
   }
 
+  /**
+   * Parses a string accepted by the digit-only integer pattern.
+   * @return zero for text outside the pattern
+   * @throws NumberFormatException if the digits exceed the int range
+   */
   public static int parseInteger(String str) {
     if (!isInteger(str)) return 0;
     return Integer.parseInt(str);
@@ -97,6 +102,10 @@ public final class StringUtils {
     return true;
   }
 
+  /**
+   * Checks for an exact match within the shared comma-separated configuration format.
+   * Repeated commas and adjacent whitespace are handled by the shared delimiter pattern.
+   */
   public static boolean isContains(String values, String value) {
     if (values == null || values.length() == 0) {
       return false;
@@ -121,6 +130,10 @@ public final class StringUtils {
     return false;
   }
 
+  /**
+   * Checks every character using Character.isDigit, which includes Unicode digits.
+   * @return true for an empty string and false for null
+   */
   public static boolean isNumeric(String str) {
     if (str == null) {
       return false;
@@ -192,6 +205,8 @@ public final class StringUtils {
       if (ix == -1) {
         if (sb != null) sb.append(c);
       } else {
+        // Allocate on the first substitution and preserve the untouched prefix. A source
+        // character whose mapped index exceeds the target table is dropped.
         if (sb == null) {
           sb = new StringBuilder(len);
           sb.append(src, 0, i);
@@ -220,6 +235,8 @@ public final class StringUtils {
         ix = i + 1;
       }
     }
+    // A final delimiter contributes an empty trailing field. If no delimiter was found,
+    // this helper returns an empty array.
     if (ix > 0) list.add(str.substring(ix));
     return list == null ? EMPTY_STRING_ARRAY : (String[]) list.toArray(EMPTY_STRING_ARRAY);
   }
@@ -298,6 +315,8 @@ public final class StringUtils {
     String[] tmp = str.split(itemSeparator);
     Map<String, String> map = new HashMap<String, String>(tmp.length);
     for (int i = 0; i < tmp.length; i++) {
+      // Ignore malformed entries and allow a later match for the same key to replace the
+      // earlier value.
       Matcher matcher = KVP_PATTERN.matcher(tmp[i]);
       if (matcher.matches() == false) continue;
       map.put(matcher.group(1), matcher.group(2));
@@ -335,6 +354,11 @@ public final class StringUtils {
     return buf.toString();
   }
 
+  /**
+   * Renders nonempty key/value pairs in sorted key order.
+   * The method emits the strings as supplied, so encode values with reserved characters
+   * before calling it.
+   */
   public static String toQueryString(Map<String, String> ps) {
     StringBuilder buf = new StringBuilder();
     if (ps != null && ps.size() > 0) {
@@ -354,6 +378,10 @@ public final class StringUtils {
     return buf.toString();
   }
 
+  /**
+   * Inserts the separator before each ASCII uppercase letter except at the start.
+   * Consecutive uppercase letters are handled individually.
+   */
   public static String camelToSplitName(String camelName, String split) {
     if (camelName == null || camelName.length() == 0) {
       return camelName;

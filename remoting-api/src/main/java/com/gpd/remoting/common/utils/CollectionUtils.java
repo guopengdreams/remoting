@@ -8,8 +8,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Helpers for sorting lists and translating remoting settings between maps and lists of
+ * textual entries.
+ */
 public class CollectionUtils {
 
+  /**
+   * Sorts the supplied list in place using natural order.
+   * Elements must be mutually comparable even though the signature accepts any element
+   * type.
+   * @return the original list, including null when passed through
+   */
   @SuppressWarnings({"unchecked", "rawtypes"})
   public static <T> List<T> sort(List<T> list) {
     if (list != null && list.size() > 0) {
@@ -18,6 +28,8 @@ public class CollectionUtils {
     return list;
   }
 
+  // Compare just the portion after the final dot, ignoring case. Null names sort ahead of
+  // any non-null name.
   private static final Comparator<String> SIMPLE_NAME_COMPARATOR = new Comparator<String>() {
     @Override
     public int compare(String s1, String s2) {
@@ -42,6 +54,11 @@ public class CollectionUtils {
     }
   };
 
+  /**
+   * Orders qualified names by their final component so package prefixes do not dominate
+   * the sort.
+   * @return the same list, updated in place when nonempty
+   */
   public static List<String> sortSimpleName(List<String> list) {
     if (list != null && list.size() > 0) {
       Collections.sort(list, SIMPLE_NAME_COMPARATOR);
@@ -49,6 +66,12 @@ public class CollectionUtils {
     return list;
   }
 
+  /**
+   * Converts each group of textual entries into a key/value map.
+   * @param list named groups of entries
+   * @param separator delimiter passed to the per-group split
+   * @return a new outer map, or null for null input
+   */
   public static Map<String, Map<String, String>> splitAll(Map<String, List<String>> list,
       String separator) {
     if (list == null) {
@@ -61,6 +84,12 @@ public class CollectionUtils {
     return result;
   }
 
+  /**
+   * Converts each nested map into a separate list of textual entries.
+   * @param map named groups of key/value entries
+   * @param separator delimiter placed between keys and nonempty values
+   * @return a new outer map, or null for null input
+   */
   public static Map<String, List<String>> joinAll(Map<String, Map<String, String>> map,
       String separator) {
     if (map == null) {
@@ -73,6 +102,13 @@ public class CollectionUtils {
     return result;
   }
 
+  /**
+   * Reads the first separator occurrence in each entry. A bare key gets an empty value and
+   * later duplicates replace earlier ones.
+   * @param separator separator to search for. Use a single character to match the one-
+   * character advance after a match.
+   * @return a new map, or null for a null list
+   */
   public static Map<String, String> split(List<String> list, String separator) {
     if (list == null) {
       return null;
@@ -82,6 +118,8 @@ public class CollectionUtils {
       return map;
     }
     for (String item : list) {
+      // A delimiter-free entry is retained as a key with an empty value so it can round-
+      // trip through the corresponding join operation.
       int index = item.indexOf(separator);
       if (index == -1) {
         map.put(item, "");
@@ -92,6 +130,11 @@ public class CollectionUtils {
     return map;
   }
 
+  /**
+   * Renders a map as one string per entry, using the map's iteration order.
+   * Null and empty values are represented by the bare key.
+   * @return a new list, or null for a null map
+   */
   public static List<String> join(Map<String, String> map, String separator) {
     if (map == null) {
       return null;
@@ -112,6 +155,11 @@ public class CollectionUtils {
     return list;
   }
 
+  /**
+   * Combines list entries into one string. A separator is appended only when text has
+   * already been accumulated.
+   * @param separator text inserted between accumulated content and the next entry
+   */
   public static String join(List<String> list, String separator) {
     StringBuilder sb = new StringBuilder();
     for (String ele : list) {
@@ -123,6 +171,11 @@ public class CollectionUtils {
     return sb.toString();
   }
 
+  /**
+   * Compares map sizes and looks up each left-hand key in the right-hand map.
+   * A lookup of an absent key produces null, which compares equal to an explicit null
+   * value.
+   */
   public static boolean mapEquals(Map<?, ?> map1, Map<?, ?> map2) {
     if (map1 == null && map2 == null) {
       return true;
@@ -136,6 +189,8 @@ public class CollectionUtils {
     for (Map.Entry<?, ?> entry : map1.entrySet()) {
       Object key = entry.getKey();
       Object value1 = entry.getValue();
+      // Read by key so the comparison works across different iteration orders and map
+      // implementations.
       Object value2 = map2.get(key);
       if (!objectEquals(value1, value2)) {
         return false;
@@ -154,6 +209,11 @@ public class CollectionUtils {
     return obj1.equals(obj2);
   }
 
+  /**
+   * Reads a non-null sequence of alternating string keys and values.
+   * Repeated keys keep their last value.
+   * @throws IllegalArgumentException if there is no value for the final key
+   */
   public static Map<String, String> toStringMap(String... pairs) {
     Map<String, String> parameters = new HashMap<String, String>();
     if (pairs.length > 0) {
@@ -167,6 +227,13 @@ public class CollectionUtils {
     return parameters;
   }
 
+  /**
+   * Reads alternating keys and values into a mutable map.
+   * The caller is responsible for supplying values consistent with the requested generic
+   * types.
+   * @return a new empty map when the argument array is null or empty
+   * @throws IllegalArgumentException if the input has odd length
+   */
   @SuppressWarnings("unchecked")
   public static <K, V> Map<K, V> toMap(Object... pairs) {
     Map<K, V> ret = new HashMap<K, V>();

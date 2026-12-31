@@ -34,10 +34,20 @@ public class NetUtils {
 
   private static final Random RANDOM = new Random(System.currentTimeMillis());
 
+  /**
+   * Selects a candidate in the configured high port range without probing the operating
+   * system.
+   * @return a candidate between 30000 inclusive and 40000 exclusive
+   */
   public static int getRandomPort() {
     return RND_PORT_START + RANDOM.nextInt(RND_PORT_RANGE);
   }
 
+  /**
+   * Lets the operating system choose a port on a temporary socket.
+   * The socket is closed before return, so another process can claim the port later.
+   * @return the probed port, or a random candidate if the probe fails
+   */
   public static int getAvailablePort() {
     ServerSocket ss = null;
     try {
@@ -55,6 +65,13 @@ public class NetUtils {
     }
   }
 
+  /**
+   * Probes candidate ports starting at the requested value and returns the first
+   * successful bind.
+   * The temporary bind is released before returning to the caller.
+   * @param port starting point, or a nonpositive value to request an OS-assigned port
+   * @return a probed port, or the original request when no candidate could be bound
+   */
   public static int getAvailablePort(int port) {
     if (port <= 0) {
       return getAvailablePort();
@@ -88,21 +105,37 @@ public class NetUtils {
   private static final Pattern ADDRESS_PATTERN = Pattern
       .compile("^\\d{1,3}(\\.\\d{1,3}){3}\\:\\d{1,5}$");
 
+  /**
+   * Tests the textual shape of an IPv4-style host and port.
+   * The pattern checks digit counts. Callers that require reachability or numeric range
+   * validation need a separate check.
+   */
   public static boolean isValidAddress(String address) {
     return ADDRESS_PATTERN.matcher(address).matches();
   }
 
   private static final Pattern LOCAL_IP_PATTERN = Pattern.compile("127(\\.\\d{1,3}){3}$");
 
+  /**
+   * Recognizes the loopback name and numeric addresses shaped like the IPv4 loopback range
+   * without performing DNS.
+   */
   public static boolean isLocalHost(String host) {
     return host != null
         && (LOCAL_IP_PATTERN.matcher(host).matches() || host.equalsIgnoreCase("localhost"));
   }
 
+  /**
+   * Recognizes the IPv4 wildcard address used to bind on all interfaces.
+   */
   public static boolean isAnyHost(String host) {
     return "0.0.0.0".equals(host);
   }
 
+  /**
+   * Identifies host strings that cannot advertise a specific local interface to a peer,
+   * including empty, wildcard, and loopback hosts.
+   */
   public static boolean isInvalidLocalHost(String host) {
     return host == null || host.length() == 0 || host.equalsIgnoreCase("localhost")
         || host.equals("0.0.0.0") || (LOCAL_IP_PATTERN.matcher(host).matches());
@@ -112,6 +145,12 @@ public class NetUtils {
     return !isInvalidLocalHost(host);
   }
 
+  /**
+   * Creates a bind address, using the wildcard socket address for local aliases and
+   * unspecified hosts.
+   * @param host requested interface name or address
+   * @param port local port to bind
+   */
   public static InetSocketAddress getLocalSocketAddress(String host, int port) {
     return isInvalidLocalHost(host) ? new InetSocketAddress(port) : new InetSocketAddress(host,
         port);
@@ -119,6 +158,8 @@ public class NetUtils {
 
   private static final Pattern IP_PATTERN = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3,5}$");
 
+  // Filters discovery results to non-loopback, non-wildcard addresses matching the numeric
+  // address pattern used by this transport.
   private static boolean isValidAddress(InetAddress address) {
     if (address == null || address.isLoopbackAddress()) return false;
     String name = address.getHostAddress();
@@ -126,11 +167,20 @@ public class NetUtils {
         name).matches());
   }
 
+  /**
+   * Returns the address selected by local interface discovery, falling back to IPv4
+   * loopback when no address is available.
+   */
   public static String getLocalHost() {
     InetAddress address = getLocalAddress();
     return address == null ? LOCALHOST : address.getHostAddress();
   }
 
+  /**
+   * Substitutes the discovered local address for wildcard or loopback hosts.
+   * Accepts a bare host, a host and port, or a remoting URL and preserves the other
+   * components when replacing the host.
+   */
   public static String filterLocalHost(String host) {
     if (host == null || host.length() == 0) {
       return host;
@@ -153,6 +203,8 @@ public class NetUtils {
     return host;
   }
 
+  // Publication is volatile so callers can reuse a discovered address across threads. An
+  // unsuccessful lookup that returns null can be retried.
   private static volatile InetAddress LOCAL_ADDRESS = null;
 
   /**
@@ -167,12 +219,18 @@ public class NetUtils {
     return localAddress;
   }
 
+  /**
+   * Uses the cached local address for diagnostics without initiating interface discovery
+   * from the logging path.
+   */
   public static String getLogHost() {
     InetAddress address = LOCAL_ADDRESS;
     return address == null ? LOCALHOST : address.getHostAddress();
   }
 
   private static InetAddress getLocalAddress0() {
+    // Try the address resolved by the JVM first. If it is unsuitable, enumerate network
+    // interfaces for a usable candidate.
     InetAddress localAddress = null;
     try {
       localAddress = InetAddress.getLocalHost();
@@ -183,6 +241,8 @@ public class NetUtils {
       logger.warn("Failed to retriving ip address, " + e.getMessage(), e);
     }
     try {
+      // Inspect addresses in enumeration order, returning the first candidate that passes
+      // the transport's filter.
       Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
       if (interfaces != null) {
         while (interfaces.hasMoreElements()) {
@@ -209,6 +269,8 @@ public class NetUtils {
     } catch (Throwable e) {
       logger.warn("Failed to retriving ip address, " + e.getMessage(), e);
     }
+    // Return the JVM lookup result as a last resort even if it did not pass the filter.
+    // The caller supplies loopback when this result is null.
     logger.error("Could not get local host ip address, will use 127.0.0.1 instead.");
     return localAddress;
   }
@@ -225,10 +287,18 @@ public class NetUtils {
     }
   }
 
+  /**
+   * Formats a resolved socket's numeric address and port.
+   * @param address resolved socket address, with an available InetAddress
+   */
   public static String toAddressString(InetSocketAddress address) {
     return address.getAddress().getHostAddress() + ":" + address.getPort();
   }
 
+  /**
+   * Parses host and optional port separated by the first colon.
+   * @return socket address with port zero when the input has no colon
+   */
   public static InetSocketAddress toAddress(String address) {
     int i = address.indexOf(':');
     String host;
@@ -243,6 +313,10 @@ public class NetUtils {
     return new InetSocketAddress(host, port);
   }
 
+  /**
+   * Formats an endpoint string with a single joining slash before a relative path.
+   * @param path nonempty path, optionally beginning with a slash
+   */
   public static String toURL(String protocol, String host, int port, String path) {
     StringBuilder sb = new StringBuilder();
     sb.append(protocol).append("://");
