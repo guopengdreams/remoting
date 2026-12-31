@@ -12,8 +12,15 @@ public class TimeoutException extends RemotingException {
 
   public static final int SERVER_SIDE = 1;
 
+  // The phase is recorded when the exception is created so callers can distinguish a
+  // request that timed out before or after it was sent.
   private final int phase;
 
+  /**
+   * Creates a timeout tagged with the phase selected by the caller.
+   * @param serverSide true when the timeout is attributed to waiting for the server
+   * @param message diagnostic describing the expired operation
+   */
   public TimeoutException(boolean serverSide, String message) {
     super(message);
     this.phase = serverSide ? SERVER_SIDE : CLIENT_SIDE;

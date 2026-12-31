@@ -18,12 +18,21 @@ import com.gpd.remoting.common.utils.NamedThreadFactory;
  */
 public class LimitedThreadPool implements ThreadPool {
 
+  /**
+   * Creates a dispatch executor using the endpoint's thread and queue settings.
+   * The very long keep-alive keeps workers available after the pool grows.
+   * Workers are daemon threads, and rejected work is logged and propagated to the caller.
+   */
   @Override
   public Executor getExecutor(URL url) {
     String name = url.getParameter(Constants.THREAD_NAME_KEY, Constants.DEFAULT_THREAD_NAME);
+    // Core and maximum sizes are separate to allow the worker count to grow when the queue
+    // cannot accept another task.
     int cores = url.getParameter(Constants.CORE_THREADS_KEY, Constants.DEFAULT_CORE_THREADS);
     int threads = url.getParameter(Constants.THREADS_KEY, Constants.DEFAULT_THREADS);
     int queues = url.getParameter(Constants.QUEUES_KEY, Constants.DEFAULT_QUEUES);
+    // Zero capacity hands work directly to a worker. A negative size selects an unbounded
+    // queue and a positive size sets the queue capacity.
     return new ThreadPoolExecutor(cores, threads, Long.MAX_VALUE, TimeUnit.MILLISECONDS,
         queues == 0 ? new SynchronousQueue<Runnable>() : (queues < 0
             ? new LinkedBlockingQueue<Runnable>()

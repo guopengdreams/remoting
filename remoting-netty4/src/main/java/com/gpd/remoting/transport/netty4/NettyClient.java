@@ -34,15 +34,29 @@ import com.gpd.remoting.transport.AbstractClient;
 public final class NettyClient extends AbstractClient {
   private static final Logger logger = LoggerFactory.getLogger(NettyClient.class);
   private volatile Channel channel; // volatile, please copy reference to use
+  // Retain the configured bootstrap for reconnect attempts so each new socket gets the
+  // same pipeline and options.
   private Bootstrap bootstrap;
 
+  // All Netty clients share daemon I/O workers. Closing a single client therefore leaves
+  // the group available for other connections.
   private static final EventLoopGroup WORKER_GROUP = new NioEventLoopGroup(
       Constants.DEFAULT_IO_THREADS, new NamedThreadFactory("NettyClientTCPWorker", true));
 
+  /**
+   * Creates and connects a Netty client using the lifecycle in AbstractClient.
+   * @param url remote endpoint and timeouts
+   * @param handler application event delegate
+   * @throws RemotingException if the client cannot start and connect
+   */
   public NettyClient(final URL url, final ChannelHandler handler) throws RemotingException {
     super(url, handler);
   }
 
+  /**
+   * Configures sockets and the pipeline to use for both the initial connection and
+   * subsequent reconnects.
+   */
   @Override
   protected void doOpen() throws Exception {
     bootstrap = new Bootstrap();
@@ -50,16 +64,22 @@ public final class NettyClient extends AbstractClient {
     bootstrap.channel(NioSocketChannel.class);
     bootstrap.option(ChannelOption.SO_KEEPALIVE, true);
     bootstrap.option(ChannelOption.TCP_NODELAY, true);
+    // The bootstrap applies its own connect option from the general timeout setting. The
+    // wait around the connection future uses the separate connect timeout.
     bootstrap.option(ChannelOption.CONNECT_TIMEOUT_MILLIS,
         getUrl().getPositiveParameter(Constants.TIMEOUT_KEY, Constants.DEFAULT_TIMEOUT));
     final NettyClientHandler nettyClientHandler = new NettyClientHandler(getUrl(), this);
     bootstrap.handler(new ChannelInitializer<SocketChannel>() {
       @Override
       public void initChannel(SocketChannel ch) {
+        // Decode serialized objects before checking heartbeat messages. Handle remaining
+        // responses through the application-facing adapter.
         ChannelPipeline channelPipeline = ch.pipeline();
         channelPipeline.addLast("encoderObject", new ObjectEncoder());
         channelPipeline.addLast(
             "decoderObject",
+            // Limit inbound serialized objects to one MiB and use the initializer's class
+            // loader for resolution.
             new ObjectDecoder(1024 * 1024, ClassResolvers.cacheDisabled(this.getClass()
                 .getClassLoader())));
         channelPipeline.addLast("decoderHeartBeat", new NettyClientHeartBeatHandler());
@@ -68,6 +88,11 @@ public final class NettyClient extends AbstractClient {
     });
   }
 
+  /**
+   * Connects with the configured wait budget and publishes a replacement channel after
+   * successful completion.
+   * Preserves the asynchronous failure cause when Netty reports one.
+   */
   @Override
   protected void doConnect() throws Exception {
     long start = System.currentTimeMillis();
@@ -78,6 +103,8 @@ public final class NettyClient extends AbstractClient {
               getUrl().getPositiveParameter(Constants.CONNECT_TIMEOUT_KEY,
                   Constants.DEFAULT_CONNECT_TIMEOUT), TimeUnit.MILLISECONDS);
       if (ret && future.isSuccess()) {
+        // Keep one connection published at a time. Close the previous socket before making
+        // the replacement visible to senders.
         Channel newChannel = future.channel();
         // 关闭旧的连接
         Channel oldChannel = this.channel; // copy reference
@@ -106,11 +133,16 @@ public final class NettyClient extends AbstractClient {
       }
     } finally {
       if (!isConnected()) {
+        // Cancel a remaining connection attempt when no active channel was established.
         future.cancel(true);
       }
     }
   }
 
+  /**
+   * Returns the remoting wrapper for the current active socket.
+   * A single volatile read keeps the activity check and wrapper lookup on the same socket.
+   */
   @Override
   protected com.gpd.remoting.Channel getChannel() {
     Channel c = channel;
@@ -119,11 +151,15 @@ public final class NettyClient extends AbstractClient {
   }
 
   @Override
+  // The bootstrap's worker group is shared by all clients. Per-client socket cleanup
+  // happens in the base disconnect path.
   protected void doClose() throws Throwable {
     // WORKER_GROUP.shutdownGracefully()
   }
 
   @Override
+  // No additional per-socket resources are owned here beyond the channel closed by the
+  // base client.
   protected void doDisConnect() throws Throwable {
 
   }

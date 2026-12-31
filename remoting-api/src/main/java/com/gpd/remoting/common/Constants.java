@@ -37,10 +37,13 @@ public class Constants {
 
   public static final int DEFAULT_QUEUES = 0;
 
+  // Idle worker keep-alive, measured in milliseconds by the cached executor.
   public static final int DEFAULT_ALIVE = 60 * 1000;
 
+  // Comma-separated alternate endpoint addresses in connection preference order.
   public static final String BACKUP_KEY = "backup";
 
+  // Prefix for a URL option that should apply when its explicit value is missing or empty.
   public static final String DEFAULT_KEY_PREFIX = "default.";
 
   public static final Pattern COMMA_SPLIT_PATTERN = Pattern.compile("\\s*[,]+\\s*");
@@ -67,6 +70,7 @@ public class Constants {
 
   public static final int DEFAULT_TIMEOUT = 1000;
 
+  // Default budget for establishing a connection, in milliseconds.
   public static final int DEFAULT_CONNECT_TIMEOUT = 3000;
 
   public static final int DEFAULT_RETRIES = 2;
@@ -85,6 +89,7 @@ public class Constants {
 
   public static final String RECONNECT_KEY = "reconnect";
 
+  // Controls whether a send can attempt to reopen a disconnected client.
   public static final String SEND_RECONNECT_KEY = "send.reconnect";
   // 连接断开后，调度重连的周期，单位毫秒
   public static final int DEFAULT_RECONNECT_PERIOD = 2000;

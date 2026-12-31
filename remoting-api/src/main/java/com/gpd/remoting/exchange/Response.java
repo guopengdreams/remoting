@@ -64,6 +64,10 @@ public class Response implements Serializable {
 
   public Response() {}
 
+  /**
+   * Creates a response associated with a request ID.
+   * @param id correlation ID that lets the receiver locate the pending request
+   */
   public Response(long id) {
     mId = id;
   }
@@ -96,6 +100,7 @@ public class Response implements Serializable {
     return mErrorMsg;
   }
 
+  // A failed response can carry an explanation independently of the result object.
   public void setErrorMessage(String msg) {
     mErrorMsg = msg;
   }

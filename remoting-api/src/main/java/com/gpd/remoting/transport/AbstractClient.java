@@ -22,14 +22,31 @@ import com.gpd.remoting.exchange.DefaultFuture;
 import com.gpd.remoting.exchange.Request;
 import com.gpd.remoting.exchange.ResponseFuture;
 
+/**
+ * Coordinates transport startup, connection lifecycle, and request correlation for
+ * remoting clients.
+ * Concrete transports provide channel creation and teardown through the lifecycle hooks.
+ */
 public abstract class AbstractClient extends AbstractPeer implements Client {
   private static final Logger logger = LoggerFactory.getLogger(AbstractClient.class);
+  // Serialize connection changes so a scheduled check and an application send cannot open
+  // competing connections through this client at the same time.
   private final Lock connectLock = new ReentrantLock();
+  // Share daemon timer threads across clients. Each client tracks its own scheduled check
+  // so disconnect can cancel it independently.
   private static final ScheduledThreadPoolExecutor reconnectExecutorService =
       new ScheduledThreadPoolExecutor(2, new NamedThreadFactory("RemotingClientReconnectTimer",
           true));
   private volatile ScheduledFuture<?> reconnectExecutorFuture = null;
 
+  /**
+   * Opens the transport and attempts the initial connection before returning.
+   * A startup failure triggers cleanup and is wrapped with the client type and original
+   * cause.
+   * @param url endpoint and connection options
+   * @param handler delegate for channel events
+   * @throws RemotingException if startup or the initial connection fails
+   */
   public AbstractClient(URL url, ChannelHandler handler) throws RemotingException {
     super(url, handler);
     try {
@@ -62,7 +79,10 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
   private synchronized void initConnectStatusCheckCommand() {
     // reconnect=false to close reconnect
     int reconnect = getReconnectParam(getUrl());
+    // Use fixed delay so the period starts after the previous connection check finishes.
     if (reconnect > 0 && (reconnectExecutorFuture == null || reconnectExecutorFuture.isCancelled())) {
+      // Schedule at most one check for this client. Catch failures inside the task so a
+      // failed connection attempt does not cancel future runs.
       Runnable connectStatusCheckCommand = new Runnable() {
         @Override
         public void run() {
@@ -87,6 +107,8 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
    */
   private static int getReconnectParam(URL url) {
     int reconnect;
+    // An absent setting or true uses the default interval. False or zero disables periodic
+    // reconnect, while positive integers specify milliseconds.
     String param = url.getParameter(Constants.RECONNECT_KEY);
     if (param == null || param.length() == 0 || "true".equalsIgnoreCase(param)) {
       reconnect = Constants.DEFAULT_RECONNECT_PERIOD;
@@ -107,6 +129,8 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     return reconnect;
   }
 
+  // Cancel the per-client scheduled check and purge canceled tasks from the shared
+  // executor queue.
   private synchronized void destroyConnectStatusCheckCommand() {
     try {
       if (reconnectExecutorFuture != null && !reconnectExecutorFuture.isDone()) {
@@ -118,10 +142,18 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     }
   }
 
+  /**
+   * Builds the actual connection target, replacing wildcard or loopback aliases through
+   * the local-host filter before dialing.
+   */
   protected InetSocketAddress getConnectAddress() {
     return new InetSocketAddress(NetUtils.filterLocalHost(getUrl().getHost()), getUrl().getPort());
   }
 
+  /**
+   * Uses the connected channel's remote address when available and the configured endpoint
+   * otherwise.
+   */
   @Override
   public InetSocketAddress getRemoteAddress() {
     Channel channel = getChannel();
@@ -129,6 +161,10 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     return channel.getRemoteAddress();
   }
 
+  /**
+   * Uses the channel's local address when available. Without a channel it reports the
+   * local host and port zero.
+   */
   @Override
   public InetSocketAddress getLocalAddress() {
     Channel channel = getChannel();
@@ -143,6 +179,10 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     return channel.isConnected();
   }
 
+  /**
+   * Restores the connection if needed and delegates writing to the current channel.
+   * @param sent whether the channel should wait for send completion
+   */
   @Override
   public void send(Object message, boolean sent) throws RemotingException {
     if (!isConnected()) {
@@ -156,11 +196,20 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     channel.send(message, sent);
   }
 
+  /**
+   * Submits an exchange with the positive request timeout selected from the endpoint
+   * configuration.
+   */
   public ResponseFuture request(Object request) throws RemotingException {
     return request(request,
         getUrl().getPositiveParameter(Constants.TIMEOUT_KEY, Constants.DEFAULT_TIMEOUT));
   }
 
+  /**
+   * Wraps an application payload in a request with a correlation ID.
+   * @param timeout request lifetime in milliseconds
+   * @return future registered to receive the matching response
+   */
   public ResponseFuture request(Object request, int timeout) throws RemotingException {
     if (!isConnected()) {
       connect();
@@ -175,16 +224,22 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     // create request.
     Request req = new Request();
     req.setData(request);
+    // Register before sending so even a very fast response can find the pending request.
     DefaultFuture future = new DefaultFuture(getChannel(), req, timeout);
     try {
       this.send(req);
     } catch (RemotingException e) {
+      // Remove the pending exchange when send fails so no stale registration is left for
+      // the timeout scanner.
       future.cancel();
       throw e;
     }
     return future;
   }
 
+  // Recheck the channel after acquiring the lifecycle lock because another caller may
+  // already have connected it. The transport must publish a connected channel before
+  // returning.
   private void connect() throws RemotingException {
     connectLock.lock();
     try {
@@ -217,6 +272,11 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     }
   }
 
+  /**
+   * Stops scheduled reconnect checks and closes the current channel under the lifecycle
+   * lock.
+   * The transport gets a separate cleanup call even if closing the channel throws.
+   */
   public void disconnect() {
     connectLock.lock();
     try {
@@ -239,12 +299,20 @@ public abstract class AbstractClient extends AbstractPeer implements Client {
     }
   }
 
+  /**
+   * Tears down the current connection and then starts a fresh one, rescheduling status
+   * checks as configured.
+   */
   @Override
   public void reconnect() throws RemotingException {
     disconnect();
     connect();
   }
 
+  /**
+   * Disconnects first and then releases transport-level resources, attempting both
+   * teardown steps even if one fails.
+   */
   @Override
   public void close() {
     try {

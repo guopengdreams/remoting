@@ -15,12 +15,23 @@ import com.gpd.remoting.transport.dispatcher.ChannelEventRunnable.ChannelState;
  * 默认的线程池配置
  * 
  */
+// The executor can run independent events concurrently. Callback code should account for
+// calls coming from different worker threads.
 public class DefaultChannelHandler extends WrappedChannelHandler {
 
+  /**
+   * Creates the default dispatch policy for this endpoint.
+   * Connection, disconnection, receive, and error events go to an executor. Sent
+   * notifications use direct delegation inherited from the wrapper.
+   */
   public DefaultChannelHandler(ChannelHandler handler, URL url) {
     super(handler, url);
   }
 
+  /**
+   * Submits the connected callback to the dispatcher and attaches the event name to any
+   * submission failure.
+   */
   @Override
   public void connected(Channel channel) throws RemotingException {
     ExecutorService cexecutor = getExecutorService();
@@ -32,6 +43,10 @@ public class DefaultChannelHandler extends WrappedChannelHandler {
     }
   }
 
+  /**
+   * Submits disconnect processing even when the endpoint executor has begun shutting down,
+   * using the shared fallback in that case.
+   */
   @Override
   public void disconnected(Channel channel) throws RemotingException {
     ExecutorService cexecutor = getExecutorService();
@@ -43,6 +58,10 @@ public class DefaultChannelHandler extends WrappedChannelHandler {
     }
   }
 
+  /**
+   * Moves application receive processing to an executor.
+   * @throws ExecutionException if submission fails, retaining the message for diagnostics
+   */
   @Override
   public void received(Channel channel, Object message) throws RemotingException {
     ExecutorService cexecutor = getExecutorService();
@@ -53,6 +72,10 @@ public class DefaultChannelHandler extends WrappedChannelHandler {
     }
   }
 
+  /**
+   * Queues delivery of the original channel error to the application handler.
+   * A failure to submit this callback is reported separately to the caller.
+   */
   @Override
   public void caught(Channel channel, Throwable exception) throws RemotingException {
     ExecutorService cexecutor = getExecutorService();
@@ -64,6 +87,8 @@ public class DefaultChannelHandler extends WrappedChannelHandler {
     }
   }
 
+  // Use the shared pool if the endpoint pool is absent or already in shutdown. Selection
+  // happens per event so it follows the current lifecycle state.
   private ExecutorService getExecutorService() {
     ExecutorService cexecutor = executor;
     if (cexecutor == null || cexecutor.isShutdown()) {

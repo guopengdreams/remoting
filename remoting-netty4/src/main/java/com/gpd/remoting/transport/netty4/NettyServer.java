@@ -32,21 +32,42 @@ import com.gpd.remoting.common.utils.NamedThreadFactory;
 import com.gpd.remoting.common.utils.NetUtils;
 import com.gpd.remoting.transport.AbstractServer;
 
+/**
+ * Netty implementation of a remoting listener and its accepted connections.
+ * The listening socket, child channel registry, and two I/O event-loop groups are owned by
+ * this server.
+ */
 public final class NettyServer extends AbstractServer implements Server {
   private static final Logger logger = LoggerFactory.getLogger(NettyServer.class);
   private Map<String, Channel> channels; // <ip:port, channel>
+  // The listening channel is separate from the accepted child connections tracked by the
+  // server handler.
   private io.netty.channel.Channel channel;
+  // The listener and its child sockets use different groups so the accept loop stays
+  // independent of child I/O.
   private EventLoopGroup bossGroup;
   private EventLoopGroup workerGroup;
 
+  /**
+   * Starts the listener as part of the base server constructor.
+   * @param url listening endpoint and server options
+   * @param handler delegate for remoting channel events
+   * @throws RemotingException when transport startup reports an error
+   */
   public NettyServer(URL url, ChannelHandler handler) throws RemotingException {
     super(url, handler);
   }
 
+  /**
+   * Sets up the listener and installs a pipeline for every accepted socket.
+   * The boss loop accepts connections and the worker loops service accepted channels.
+   */
   @Override
   protected void doOpen() throws Throwable {
     ServerBootstrap bootstrap = new ServerBootstrap();
     final NettyServerHandler nettyServerHandler = new NettyServerHandler(getUrl(), this);
+    // Keep the handler's live registry so callbacks and public lookups observe the same
+    // child connections.
     channels = nettyServerHandler.getChannels();
     bossGroup = new NioEventLoopGroup(1, (new NamedThreadFactory("NettyServerBoss", true)));
     workerGroup =
@@ -57,10 +78,14 @@ public final class NettyServer extends AbstractServer implements Server {
     bootstrap.childHandler(new ChannelInitializer<SocketChannel>() {
       @Override
       public void initChannel(SocketChannel ch) {
+        // Decode objects before heartbeat handling. Idle events drive the heartbeat
+        // handler, and ordinary requests continue to the server adapter.
         ChannelPipeline channelPipeline = ch.pipeline();
         channelPipeline.addLast("encoderObject", new ObjectEncoder());
         channelPipeline.addLast(
             "decoderObject",
+            // Limit decoded objects to one MiB and cache resolved classes weakly for
+            // repeated deserialization.
             new ObjectDecoder(1024 * 1024, ClassResolvers.weakCachingConcurrentResolver(this
                 .getClass().getClassLoader())));
         channelPipeline.addLast("idleStateHandler", new IdleStateHandler(
@@ -72,10 +97,15 @@ public final class NettyServer extends AbstractServer implements Server {
 
     // bind
     ChannelFuture channelFuture = bootstrap.bind(getBindAddress());
+    // Wait for the bind operation to finish before publishing the listening channel.
     channelFuture.awaitUninterruptibly();
     channel = channelFuture.channel();
   }
 
+  /**
+   * Closes the listener, then accepted channels, and requests shutdown of the event loops.
+   * Each stage handles failures so later cleanup can still run.
+   */
   @Override
   protected void doClose() throws Throwable {
     try {
@@ -88,6 +118,8 @@ public final class NettyServer extends AbstractServer implements Server {
     }
 
     try {
+      // Use a snapshot because closing a child can trigger events that remove it from the
+      // live registry.
       Collection<Channel> channels = getChannels();
       if (channels != null && channels.size() > 0) {
         for (Channel channel : channels) {
@@ -123,6 +155,11 @@ public final class NettyServer extends AbstractServer implements Server {
     }
   }
 
+  /**
+   * Returns a snapshot of connected children and prunes inactive entries while scanning
+   * the registry.
+   * The returned collection can be traversed independently of later connection changes.
+   */
   @Override
   public Collection<Channel> getChannels() {
     Collection<Channel> chs = new HashSet<Channel>();
@@ -136,11 +173,19 @@ public final class NettyServer extends AbstractServer implements Server {
     return chs;
   }
 
+  /**
+   * Looks up an accepted child using the same numeric address and port key used at
+   * registration.
+   * @return the registered remoting channel, or null if the key is absent
+   */
   @Override
   public Channel getChannel(InetSocketAddress remoteAddress) {
     return channels.get(NetUtils.toAddressString(remoteAddress));
   }
 
+  /**
+   * Uses the listening channel's Netty registration state as the server's bound indicator.
+   */
   @Override
   public boolean isBound() {
     return channel.isRegistered();

@@ -68,14 +68,22 @@ public final class URL implements Serializable {
 
   private final String path;
 
+  // The constructor takes a defensive copy so later caller mutations cannot invalidate the
+  // lookup and rendering caches.
   private final Map<String, String> parameters;
 
   // ==== cache ====
 
+  // Parsed numbers are stored by lookup key. Method-scoped entries use the qualified key
+  // even when the configured value came from a fallback.
   private volatile transient Map<String, Number> numbers;
 
+  // Nested URLs are cached separately after decoding their parameter value. Missing URL
+  // parameters are left uncached.
   private volatile transient Map<String, URL> urls;
 
+  // Resolution is deferred until a caller needs an IP address, since most component
+  // accessors can use the configured host directly.
   private volatile transient String ip;
 
   private volatile transient String full;
@@ -96,26 +104,56 @@ public final class URL implements Serializable {
     this.parameters = null;
   }
 
+  /**
+   * Creates an endpoint from its protocol and address, with no service path or query
+   * parameters.
+   * @param protocol transport scheme, which may be omitted
+   * @param host configured hostname or address
+   * @param port configured port, with zero representing an unspecified port
+   */
   public URL(String protocol, String host, int port) {
     this(protocol, null, null, host, port, null, (Map<String, String>) null);
   }
 
+  /**
+   * Creates an endpoint with alternating parameter names and values.
+   * @param pairs query entries in key, value order
+   * @throws IllegalArgumentException if there is an unmatched key
+   */
   public URL(String protocol, String host, int port, String[] pairs) { // 变长参数...与下面的path参数冲突，改为数组
     this(protocol, null, null, host, port, null, CollectionUtils.toStringMap(pairs));
   }
 
+  /**
+   * Creates an endpoint with query parameters and no service path.
+   * @param parameters query entries copied into the new URL
+   */
   public URL(String protocol, String host, int port, Map<String, String> parameters) {
     this(protocol, null, null, host, port, null, parameters);
   }
 
+  /**
+   * Creates an endpoint with a service path and no query parameters.
+   * @param path path component, which may be omitted
+   */
   public URL(String protocol, String host, int port, String path) {
     this(protocol, null, null, host, port, path, (Map<String, String>) null);
   }
 
+  /**
+   * Creates a service endpoint with alternating parameter names and values.
+   * @param pairs query entries in key, value order
+   * @throws IllegalArgumentException if there is an unmatched key
+   */
   public URL(String protocol, String host, int port, String path, String... pairs) {
     this(protocol, null, null, host, port, path, CollectionUtils.toStringMap(pairs));
   }
 
+  /**
+   * Creates a service endpoint with a snapshot of the supplied query parameters.
+   * @param path path component, which may be omitted
+   * @param parameters query entries copied into the new URL
+   */
   public URL(String protocol, String host, int port, String path, Map<String, String> parameters) {
     this(protocol, null, null, host, port, path, parameters);
   }
@@ -131,6 +169,8 @@ public final class URL implements Serializable {
 
   public URL(String protocol, String username, String password, String host, int port, String path,
       Map<String, String> parameters) {
+    // Rendering attaches credentials only when a username exists, so a password on its own
+    // cannot represent valid user information here.
     if ((username == null || username.length() == 0) && password != null && password.length() > 0) {
       throw new IllegalArgumentException("Invalid url, password without username!");
     }
@@ -149,6 +189,8 @@ public final class URL implements Serializable {
     } else {
       parameters = new HashMap<String, String>(parameters);
     }
+    // Expose a read-only view of the copied map so parameter changes must produce a new
+    // URL.
     this.parameters = Collections.unmodifiableMap(parameters);
   }
 
@@ -170,6 +212,8 @@ public final class URL implements Serializable {
     int port = 0;
     String path = null;
     Map<String, String> parameters = null;
+    // Separate the query before identifying the scheme and path, since parameter values
+    // can themselves contain URL syntax.
     int i = url.indexOf("?"); // seperator between body and parameters
     if (i >= 0) {
       String[] parts = url.substring(i + 1).split("\\&");
@@ -177,10 +221,13 @@ public final class URL implements Serializable {
       for (String part : parts) {
         part = part.trim();
         if (part.length() > 0) {
+          // Split at the first equals sign so the remaining text stays intact as the
+          // value.
           int j = part.indexOf('=');
           if (j >= 0) {
             parameters.put(part.substring(0, j), part.substring(j + 1));
           } else {
+            // Keep bare query tokens usable as both name and value.
             parameters.put(part, part);
           }
         }
@@ -207,6 +254,8 @@ public final class URL implements Serializable {
       path = url.substring(i + 1);
       url = url.substring(0, i);
     }
+    // At this point only the authority remains, so an at-sign in a path or query will
+    // never be interpreted as credentials.
     i = url.indexOf("@");
     if (i >= 0) {
       username = url.substring(0, i);
@@ -238,6 +287,11 @@ public final class URL implements Serializable {
     return password;
   }
 
+  /**
+   * Returns the username and password joined by a colon, with missing components rendered
+   * as empty strings.
+   * @return credential pair, or null if both fields are absent
+   */
   public String getAuthority() {
     if ((username == null || username.length() == 0)
         && (password == null || password.length() == 0)) {
@@ -268,10 +322,19 @@ public final class URL implements Serializable {
     return port;
   }
 
+  /**
+   * Returns the configured port when positive and the caller's fallback otherwise.
+   * @param defaultPort port to use for an unspecified endpoint port
+   */
   public int getPort(int defaultPort) {
     return port <= 0 ? defaultPort : port;
   }
 
+  /**
+   * Formats the configured host and optional positive port for display or backup address
+   * lists.
+   * @return host alone when the port is unspecified
+   */
   public String getAddress() {
     return port <= 0 ? host : host + ":" + port;
   }
@@ -280,6 +343,10 @@ public final class URL implements Serializable {
     return getBackupAddress(0);
   }
 
+  /**
+   * Formats the primary endpoint followed by its comma-separated alternatives.
+   * @param defaultPort port to use when an address omits a positive port
+   */
   public String getBackupAddress(int defaultPort) {
     StringBuilder address = new StringBuilder(appendDefaultPort(getAddress(), defaultPort));
     String[] backups = getParameter(Constants.BACKUP_KEY, new String[0]);
@@ -292,6 +359,10 @@ public final class URL implements Serializable {
     return address.toString();
   }
 
+  /**
+   * Builds an ordered list with the original URL first and a copy for each backup address.
+   * Each copy inherits this endpoint's credentials, path, and parameters.
+   */
   public List<URL> getBackupUrls() {
     List<URL> urls = new ArrayList<URL>();
     urls.add(this);
@@ -320,6 +391,11 @@ public final class URL implements Serializable {
     return path;
   }
 
+  /**
+   * Prefixes a relative stored path with a slash for callers that require absolute path
+   * syntax.
+   * @return slash-prefixed path, or null when no path was set
+   */
   public String getAbsolutePath() {
     if (path != null && !path.startsWith("/")) {
       return "/" + path;
@@ -339,6 +415,11 @@ public final class URL implements Serializable {
     return new URL(protocol, username, password, host, port, path, getParameters());
   }
 
+  /**
+   * Copies this URL with a different host and optional port.
+   * @param address host or host and port separated by a colon
+   * @return URL retaining the current port when no port is supplied
+   */
   public URL setAddress(String address) {
     int i = address.lastIndexOf(':');
     String host;
@@ -364,6 +445,10 @@ public final class URL implements Serializable {
     return new URL(protocol, username, password, host, port, path, getParameters());
   }
 
+  /**
+   * Exposes the explicit query entries as a read-only map.
+   * Use the lookup methods when defaults should participate in resolving a key.
+   */
   public Map<String, String> getParameters() {
     return parameters;
   }
@@ -376,6 +461,12 @@ public final class URL implements Serializable {
     return decode(getParameter(key, defaultValue));
   }
 
+  /**
+   * Looks up a query parameter, falling back to the key prefixed with the default
+   * namespace when the explicit value is missing or empty.
+   * @param key unqualified parameter name
+   * @return resolved value, which may be missing
+   */
   public String getParameter(String key) {
     String value = parameters.get(key);
     if (value == null || value.length() == 0) {
@@ -392,6 +483,10 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Splits a configured value on commas using the shared remoting delimiter pattern.
+   * @return the fallback array when there is no nonempty value to split
+   */
   public String[] getParameter(String key, String[] defaultValue) {
     String value = getParameter(key);
     if (value == null || value.length() == 0) {
@@ -414,6 +509,11 @@ public final class URL implements Serializable {
     return urls;
   }
 
+  /**
+   * Reads a URL nested inside a query parameter.
+   * Decoding precedes parsing so delimiters in the nested URL reach its own parser.
+   * @return parsed nested URL, or null for an absent or empty value
+   */
   public URL getUrlParameter(String key) {
     URL u = getUrls().get(key);
     if (u != null) {
@@ -428,6 +528,12 @@ public final class URL implements Serializable {
     return u;
   }
 
+  /**
+   * Reads a double parameter using the explicit setting before its default-prefixed key.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * double
+   */
   public double getParameter(String key, double defaultValue) {
     Number n = getNumbers().get(key);
     if (n != null) {
@@ -442,6 +548,12 @@ public final class URL implements Serializable {
     return d;
   }
 
+  /**
+   * Reads a float parameter using the explicit setting before its default-prefixed key.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * float
+   */
   public float getParameter(String key, float defaultValue) {
     Number n = getNumbers().get(key);
     if (n != null) {
@@ -456,6 +568,12 @@ public final class URL implements Serializable {
     return f;
   }
 
+  /**
+   * Reads a long parameter using the explicit setting before its default-prefixed key.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * long
+   */
   public long getParameter(String key, long defaultValue) {
     Number n = getNumbers().get(key);
     if (n != null) {
@@ -470,6 +588,12 @@ public final class URL implements Serializable {
     return l;
   }
 
+  /**
+   * Reads a int parameter using the explicit setting before its default-prefixed key.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * int
+   */
   public int getParameter(String key, int defaultValue) {
     Number n = getNumbers().get(key);
     if (n != null) {
@@ -484,6 +608,12 @@ public final class URL implements Serializable {
     return i;
   }
 
+  /**
+   * Reads a short parameter using the explicit setting before its default-prefixed key.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * short
+   */
   public short getParameter(String key, short defaultValue) {
     Number n = getNumbers().get(key);
     if (n != null) {
@@ -498,6 +628,12 @@ public final class URL implements Serializable {
     return s;
   }
 
+  /**
+   * Reads a byte parameter using the explicit setting before its default-prefixed key.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * byte
+   */
   public byte getParameter(String key, byte defaultValue) {
     Number n = getNumbers().get(key);
     if (n != null) {
@@ -512,6 +648,12 @@ public final class URL implements Serializable {
     return b;
   }
 
+  /**
+   * Reads a float parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public float getPositiveParameter(String key, float defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -523,6 +665,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a double parameter and replaces a missing value or a result at or below zero
+   * with the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public double getPositiveParameter(String key, double defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -534,6 +682,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a long parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public long getPositiveParameter(String key, long defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -545,6 +699,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a int parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public int getPositiveParameter(String key, int defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -556,6 +716,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a short parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public short getPositiveParameter(String key, short defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -567,6 +733,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a byte parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public byte getPositiveParameter(String key, byte defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -607,6 +779,13 @@ public final class URL implements Serializable {
     return URL.decode(getMethodParameter(method, key, defaultValue));
   }
 
+  /**
+   * Looks for a method override before resolving the unqualified parameter.
+   * An empty override inherits the same global and default-prefix lookup as an absent
+   * override.
+   * @param method method whose settings take precedence
+   * @param key parameter name without the method prefix
+   */
   public String getMethodParameter(String method, String key) {
     String value = parameters.get(method + "." + key);
     if (value == null || value.length() == 0) {
@@ -623,6 +802,13 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a double parameter using the method setting before URL-wide defaults.
+   * A cache hit converts the stored number with {@code intValue()}.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * double
+   */
   public double getMethodParameter(String method, String key, double defaultValue) {
     String methodKey = method + "." + key;
     Number n = getNumbers().get(methodKey);
@@ -638,6 +824,13 @@ public final class URL implements Serializable {
     return d;
   }
 
+  /**
+   * Reads a float parameter using the method setting before URL-wide defaults.
+   * A cache hit converts the stored number with {@code intValue()}.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * float
+   */
   public float getMethodParameter(String method, String key, float defaultValue) {
     String methodKey = method + "." + key;
     Number n = getNumbers().get(methodKey);
@@ -653,6 +846,13 @@ public final class URL implements Serializable {
     return f;
   }
 
+  /**
+   * Reads a long parameter using the method setting before URL-wide defaults.
+   * A cache hit converts the stored number with {@code intValue()}.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * long
+   */
   public long getMethodParameter(String method, String key, long defaultValue) {
     String methodKey = method + "." + key;
     Number n = getNumbers().get(methodKey);
@@ -668,6 +868,12 @@ public final class URL implements Serializable {
     return l;
   }
 
+  /**
+   * Reads a int parameter using the method setting before URL-wide defaults.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * int
+   */
   public int getMethodParameter(String method, String key, int defaultValue) {
     String methodKey = method + "." + key;
     Number n = getNumbers().get(methodKey);
@@ -683,6 +889,12 @@ public final class URL implements Serializable {
     return i;
   }
 
+  /**
+   * Reads a short parameter using the method setting before URL-wide defaults.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * short
+   */
   public short getMethodParameter(String method, String key, short defaultValue) {
     String methodKey = method + "." + key;
     Number n = getNumbers().get(methodKey);
@@ -698,6 +910,12 @@ public final class URL implements Serializable {
     return s;
   }
 
+  /**
+   * Reads a byte parameter using the method setting before URL-wide defaults.
+   * @param defaultValue value to use when lookup yields no text
+   * @throws NumberFormatException if an uncached configured value cannot be parsed as a
+   * byte
+   */
   public byte getMethodParameter(String method, String key, byte defaultValue) {
     String methodKey = method + "." + key;
     Number n = getNumbers().get(methodKey);
@@ -713,6 +931,12 @@ public final class URL implements Serializable {
     return b;
   }
 
+  /**
+   * Reads a double parameter and replaces a missing value or a result at or below zero
+   * with the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public double getMethodPositiveParameter(String method, String key, double defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -724,6 +948,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a float parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public float getMethodPositiveParameter(String method, String key, float defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -735,6 +965,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a long parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public long getMethodPositiveParameter(String method, String key, long defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -746,6 +982,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a int parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public int getMethodPositiveParameter(String method, String key, int defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -757,6 +999,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a short parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public short getMethodPositiveParameter(String method, String key, short defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -768,6 +1016,12 @@ public final class URL implements Serializable {
     return value;
   }
 
+  /**
+   * Reads a byte parameter and replaces a missing value or a result at or below zero with
+   * the supplied fallback.
+   * @param defaultValue fallback for an unusable setting
+   * @throws IllegalArgumentException if the fallback is at or below zero
+   */
   public byte getMethodPositiveParameter(String method, String key, byte defaultValue) {
     if (defaultValue <= 0) {
       throw new IllegalArgumentException("defaultValue <= 0");
@@ -795,6 +1049,11 @@ public final class URL implements Serializable {
     return Boolean.parseBoolean(value);
   }
 
+  /**
+   * Checks for an effective value when both components are supplied.
+   * With a missing method or key, checks for explicit entries ending in the key or
+   * starting with the method instead.
+   */
   public boolean hasMethodParameter(String method, String key) {
     if (method == null) {
       String suffix = "." + key;
@@ -826,6 +1085,11 @@ public final class URL implements Serializable {
     return Constants.ANYHOST_VALUE.equals(host) || getParameter(Constants.ANYHOST_KEY, false);
   }
 
+  /**
+   * Escapes a nonempty value before storing it so query separators inside the value
+   * survive rendering.
+   * @return the original URL when the value is null or empty
+   */
   public URL addParameterAndEncoded(String key, String value) {
     if (value == null || value.length() == 0) {
       return this;
@@ -880,6 +1144,11 @@ public final class URL implements Serializable {
     return addParameter(key, String.valueOf(value));
   }
 
+  /**
+   * Copies the parameter map and replaces the explicit value while preserving endpoint
+   * identity.
+   * @return the original URL for empty input or an unchanged explicit value
+   */
   public URL addParameter(String key, String value) {
     if (key == null || key.length() == 0 || value == null || value.length() == 0) {
       return this;
@@ -894,6 +1163,10 @@ public final class URL implements Serializable {
     return new URL(protocol, username, password, host, port, path, map);
   }
 
+  /**
+   * Adds a value only when the key has no effective nonempty value.
+   * An entry in the default namespace can therefore prevent the addition.
+   */
   public URL addParameterIfAbsent(String key, String value) {
     if (key == null || key.length() == 0 || value == null || value.length() == 0) {
       return this;
@@ -933,6 +1206,10 @@ public final class URL implements Serializable {
     return new URL(protocol, username, password, host, port, path, map);
   }
 
+  /**
+   * Merges the supplied entries as defaults for this copy.
+   * Existing explicit entries take precedence because they are copied over the defaults.
+   */
   public URL addParametersIfAbsent(Map<String, String> parameters) {
     if (parameters == null || parameters.size() == 0) {
       return this;
@@ -942,6 +1219,10 @@ public final class URL implements Serializable {
     return new URL(protocol, username, password, host, port, path, map);
   }
 
+  /**
+   * Applies alternating keys and values as a batch of query updates.
+   * @throws IllegalArgumentException when a key has no corresponding value
+   */
   public URL addParameters(String... pairs) {
     if (pairs == null || pairs.length == 0) {
       return this;
@@ -978,6 +1259,10 @@ public final class URL implements Serializable {
     return removeParameters(keys.toArray(new String[0]));
   }
 
+  /**
+   * Removes explicit entries from a copy of this URL.
+   * @return the original URL if none of the supplied keys were present
+   */
   public URL removeParameters(String... keys) {
     if (keys == null || keys.length == 0) {
       return this;
@@ -996,6 +1281,10 @@ public final class URL implements Serializable {
     return new URL(protocol, username, password, host, port, path, new HashMap<String, String>());
   }
 
+  /**
+   * Exposes named URL components alongside query parameters.
+   * Reserved component names take precedence over parameter lookup.
+   */
   public String getRawParameter(String key) {
     if ("protocol".equals(key)) return protocol;
     if ("username".equals(key)) return username;
@@ -1006,6 +1295,10 @@ public final class URL implements Serializable {
     return getParameter(key);
   }
 
+  /**
+   * Creates a mutable snapshot with populated URL components overlaid on the query map.
+   * Reserved component names may replace entries with the same key.
+   */
   public Map<String, String> toMap() {
     Map<String, String> map = new HashMap<String, String>(parameters);
     if (protocol != null) map.put("protocol", protocol);
@@ -1017,6 +1310,10 @@ public final class URL implements Serializable {
     return map;
   }
 
+  /**
+   * Renders the endpoint and its query without authority credentials.
+   * Query entries remain visible, including any sensitive values explicitly stored there.
+   */
   @Override
   public String toString() {
     if (string != null) {
@@ -1029,6 +1326,10 @@ public final class URL implements Serializable {
     return buildString(false, true, parameters); // no show username and password
   }
 
+  /**
+   * Renders the endpoint with user information and without query parameters.
+   * Use this when configuration options should be absent from the endpoint text.
+   */
   public String toIdentityString() {
     if (identity != null) {
       return identity;
@@ -1042,6 +1343,11 @@ public final class URL implements Serializable {
                                                  // "equals" and "hashCode"
   }
 
+  /**
+   * Renders and caches the complete endpoint string including user information and query
+   * parameters.
+   * Use a credential-free representation when displaying an endpoint to other parties.
+   */
   public String toFullString() {
     if (full != null) {
       return full;
@@ -1060,12 +1366,19 @@ public final class URL implements Serializable {
     return parameter = toParameterString(new String[0]);
   }
 
+  /**
+   * Renders query entries without a leading question mark.
+   * @param parameters keys to include, with an empty list selecting all keys
+   */
   public String toParameterString(String... parameters) {
     StringBuilder buf = new StringBuilder();
     buildParameters(buf, false, parameters);
     return buf.toString();
   }
 
+  // Use key order to keep the result stable across parameter maps with different iteration
+  // orders.
+  // Add the question mark only when at least one matching entry is emitted.
   private void buildParameters(StringBuilder buf, boolean concat, String[] parameters) {
     if (getParameters() != null && getParameters().size() > 0) {
       List<String> includes =
@@ -1085,6 +1398,8 @@ public final class URL implements Serializable {
           }
           buf.append(entry.getKey());
           buf.append("=");
+          // Preserve the key for valueless entries and trim surrounding whitespace from
+          // stored values.
           buf.append(entry.getValue() == null ? "" : entry.getValue().trim());
         }
       }
@@ -1139,6 +1454,10 @@ public final class URL implements Serializable {
     return buf.toString();
   }
 
+  /**
+   * Converts the credential-free rendering to the JDK URL type.
+   * @throws IllegalStateException if the JDK rejects the rendered URL
+   */
   public java.net.URL toJavaURL() {
     try {
       return new java.net.URL(toString());
@@ -1151,6 +1470,11 @@ public final class URL implements Serializable {
     return new InetSocketAddress(host, port);
   }
 
+  /**
+   * Builds the service identifier from interface, optional group, and optional version.
+   * @return group/interface:version with omitted optional parts, or null if the interface
+   * cannot be resolved
+   */
   public String getServiceKey() {
     String inf = getServiceInterface();
     if (inf == null) return null;
@@ -1167,6 +1491,11 @@ public final class URL implements Serializable {
     return buf.toString();
   }
 
+  /**
+   * Renders the endpoint using its resolved IP and service key in place of the configured
+   * host and path.
+   * Includes credentials when present and omits query parameters.
+   */
   public String toServiceString() {
     return buildString(true, false, true, true);
   }
@@ -1176,6 +1505,10 @@ public final class URL implements Serializable {
     return getServiceInterface();
   }
 
+  /**
+   * Resolves the interface from query configuration with the URL path as the last
+   * fallback.
+   */
   public String getServiceInterface() {
     return getParameter(Constants.INTERFACE_KEY, path);
   }
